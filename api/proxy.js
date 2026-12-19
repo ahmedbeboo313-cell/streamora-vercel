@@ -1,6 +1,7 @@
-// Streamora Proxy — Vercel (سيرفرات AWS مش Cloudflare)
+// Streamora Proxy — Vercel v2 (قطع محدودة الحجم لتفادي قطع الـ timeout)
 import { Readable } from "stream";
 const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const CHUNK = 33554431; // 32MB لكل طلب
 
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -14,6 +15,7 @@ export default async function handler(req, res) {
 
   let t = target.trim();
   if (!/^https?:\/\//i.test(t)) t = "http://" + t;
+  const isManifestUrl = /\.m3u8(\?|$)/i.test(t);
 
   try {
     const headers = {
@@ -21,15 +23,20 @@ export default async function handler(req, res) {
       "Accept": req.headers["accept"] || "*/*",
       "Accept-Language": req.headers["accept-language"] || "en-US,en;q=0.9,ar;q=0.8"
     };
-    if (req.headers["range"]) headers["Range"] = req.headers["range"];
+    let rangeHeader = req.headers["range"] || "";
+    if (rangeHeader) headers["Range"] = rangeHeader;
+    else if (!isManifestUrl) headers["Range"] = "bytes=0-" + CHUNK;
+    if (!rangeHeader && /^bytes=0-$/.test(rangeHeader)) headers["Range"] = "bytes=0-" + CHUNK;
+    if (!isManifestUrl && /^bytes=0-$/.test(rangeHeader)) headers["Range"] = "bytes=0-" + CHUNK;
 
     const r = await fetch(t, { method: req.method === "HEAD" ? "HEAD" : "GET", headers, redirect: "follow" });
     const ctRaw = r.headers.get("content-type") || "application/octet-stream";
     res.setHeader("Content-Type", ctRaw);
     if (r.headers.get("accept-ranges")) res.setHeader("Accept-Ranges", r.headers.get("accept-ranges"));
     if (r.headers.get("content-range")) res.setHeader("Content-Range", r.headers.get("content-range"));
+    if (r.headers.get("content-length")) res.setHeader("Content-Length", r.headers.get("content-length"));
 
-    const isManifest = /mpegurl/i.test(ctRaw) || /\.m3u8(\?|$)/i.test(t);
+    const isManifest = /mpegurl/i.test(ctRaw) || isManifestUrl;
     if (isManifest && req.method !== "HEAD") {
       let text = await r.text();
       const proto = req.headers["x-forwarded-proto"] || "https";
